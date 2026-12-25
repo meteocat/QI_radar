@@ -12,7 +12,7 @@ import xarray as xr
 logger = logging.getLogger(__name__)
 
 def remove_small_specks(image, min_size=12):
-    mask = image != -32
+    mask = (image != -32) & ~np.isnan(image)
 
     labeled, num = label(mask)
     
@@ -24,7 +24,7 @@ def remove_small_specks(image, min_size=12):
     keep[0] = False  # background
     
     cleaned = image.copy()
-    cleaned[~keep[labeled]] = -32
+    cleaned[mask & ~keep[labeled]] = -32
     
     return cleaned
 
