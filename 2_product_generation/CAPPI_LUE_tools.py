@@ -3,6 +3,32 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _combine_beam_pair(Z_top, Z_bot, QI_top, QI_bot):
+    '''Combine reflectivity and quality index from an upper/lower beam pair.'''
+    valid_top = ~np.isnan(Z_top)
+    valid_bot = ~np.isnan(Z_bot)
+
+    QI_top_valid = np.where(valid_top, QI_top, np.nan)
+    QI_bot_valid = np.where(valid_bot, QI_bot, np.nan)
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        numerator = np.nansum([Z_top * QI_top_valid, Z_bot * QI_bot_valid], axis=0)
+        denominator = np.nansum([QI_top_valid, QI_bot_valid], axis=0)
+        denominator[denominator == 0] = np.nan # Assign NaN values where QI = 0 in both top and bottom
+        CAPPI_reg = numerator / denominator
+
+        # Handle QI = 0 by taking the mean of valid beams (preserves NaN when both are NaN)
+        valid_Z_count = valid_top.astype(float) + valid_bot.astype(float)
+        mean_Z = np.where(valid_Z_count > 0, np.nansum([Z_top, Z_bot], axis=0) / valid_Z_count, np.nan)
+        CAPPI_reg[np.isnan(denominator)] = mean_Z[np.isnan(denominator)]
+
+        # Compute new QI as the mean of valid beams (preserves NaN when both are NaN)
+        valid_QI_count = (~np.isnan(QI_top_valid)).astype(float) + (~np.isnan(QI_bot_valid)).astype(float)
+        QI_reg = np.where(valid_QI_count > 0, np.nansum([QI_top_valid, QI_bot_valid], axis=0) / valid_QI_count, np.nan)
+
+    return CAPPI_reg, QI_reg
+
 def make_CAPPI(ds, CAPPI_H: int):
     ''' Create a CAPPI (Constant Altitude Plan Position Indicator) from an individual radar dataset.
     
@@ -40,7 +66,7 @@ def make_CAPPI(ds, CAPPI_H: int):
         # Define CAPPI, QI and ELEV values in the region closer to radar with the highest elevation values
         CAPPI[reg] = Z_e[reg]
         QI[reg] = QI_e[reg]
-        ELEV[reg] = e
+        ELEV[reg] = np.where(np.isnan(Z_e[reg]), np.nan, ds.elev.values[e])
 
         # Handle values projected with low quality, it projects from the beam below with available data
         while np.any(QI[reg] <= QI_th) and e > 0:
@@ -56,7 +82,7 @@ def make_CAPPI(ds, CAPPI_H: int):
             # Define new region closer to radar with the new elevation
             CAPPI[LowQ_reg] = Z_e[LowQ_reg]
             QI[LowQ_reg] = QI_e[LowQ_reg]
-            ELEV[LowQ_reg] = e
+            ELEV[LowQ_reg] = np.where(np.isnan(Z_e[LowQ_reg]), np.nan, ds.elev.values[e])
 
         # ===================================== VALUES IN ZONE 2 =====================================
         # Iterating through beam elevations, from highest to lowest
@@ -68,30 +94,18 @@ def make_CAPPI(ds, CAPPI_H: int):
             
             # Find region within CAPPI altitude between upper and lower beams
             H_top, H_bot = ds_top.H.values, ds_bot.H.values
-            reg = (H_top > CAPPI_H) * (H_bot < CAPPI_H)
+            reg = (H_top >= CAPPI_H) * (H_bot < CAPPI_H)
 
             # Assign Z & QI to variables
             Z_top, Z_bot = Z_top[reg], Z_bot[reg]
             QI_top, QI_bot = QI_top[reg], QI_bot[reg]
 
-            # Compute Z weighting with top and bottom values
-            numerator = np.nansum([Z_top*QI_top, Z_bot*QI_bot], axis=0)
-            denominator = np.nansum([QI_top, QI_bot], axis=0)
-            denominator[denominator==0] = np.nan # Assign NaN values where QI = 0 in both top and bottom
-            CAPPI_reg = numerator / denominator
-
-            # Handle QI = 0 by doing mean
-            num = np.nansum([Z_top, Z_bot], axis=0)
-            CAPPI_reg[np.isnan(denominator)] = num[np.isnan(denominator)] / 2
-
-            # Compute new QI by doing mean
-            numerator = np.nansum([QI_top, QI_bot], axis=0)
-            QI_reg =  numerator / 2
+            CAPPI_reg, QI_reg = _combine_beam_pair(Z_top, Z_bot, QI_top, QI_bot)
 
             # Assign to new array
             CAPPI[reg] = CAPPI_reg
             QI[reg] = QI_reg
-            ELEV[reg] = ds.elev.values[e-1] # For elevation, assign the lower beam
+            ELEV[reg] = np.where(np.isnan(CAPPI_reg), np.nan, ds.elev.values[e-1]) # For elevation, assign the lower beam
 
             # Handle values with low quality, it projects from the pair of beams above
             # and below with available data
@@ -107,26 +121,14 @@ def make_CAPPI(ds, CAPPI_H: int):
                 
                 # Repeat same process as before for each recalculated pair of elevations
                 ds_top, ds_bot = ds.isel(elev=e_top), ds.isel(elev=e_bot)
-                Z_top, Z_bot = ds_top.Z.values, ds_bot.Z.values
-                QI_top, QI_bot = ds_top.QI.values, ds_bot.QI.values
-
                 Z_top, Z_bot = ds_top.Z.values[LowQ_reg], ds_bot.Z.values[LowQ_reg]
-                QI_top, QI_bot = QI_top[LowQ_reg], QI_bot[LowQ_reg]
+                QI_top, QI_bot = ds_top.QI.values[LowQ_reg], ds_bot.QI.values[LowQ_reg]
 
-                numerator = np.nansum([Z_top*QI_top, Z_bot*QI_bot], axis=0)
-                denominator = np.nansum([QI_top, QI_bot], axis=0)
-                denominator[denominator==0] = np.nan
-                CAPPI_reg = numerator / denominator
+                CAPPI_reg, QI_reg = _combine_beam_pair(Z_top, Z_bot, QI_top, QI_bot)
 
-                num = np.nansum([Z_top, Z_bot], axis=0)
-                CAPPI_reg[np.isnan(denominator)] = num[np.isnan(denominator)] / 2
-
-                numerator = np.nansum([QI_top, QI_bot], axis=0)
-                QI_reg =  numerator / 2
-
-                CAPPI[LowQ_reg] = CAPPI_reg
-                QI[LowQ_reg] = QI_reg
-                ELEV[LowQ_reg] = ds.elev.values[e_bot]
+                CAPPI[LowQ_reg] = np.where(np.isnan(CAPPI_reg), CAPPI[LowQ_reg], CAPPI_reg)
+                QI[LowQ_reg] = np.where(np.isnan(CAPPI_reg), QI[LowQ_reg], QI_reg)
+                ELEV[LowQ_reg] = np.where(np.isnan(CAPPI_reg), ELEV[LowQ_reg], ds.elev.values[e_bot])
 
         # ===================================== VALUES IN ZONE 3 =====================================
         # For the region further from the radar, we will assign values from the highest
@@ -139,12 +141,12 @@ def make_CAPPI(ds, CAPPI_H: int):
         # Define region further from radar by checking if height to ground is higher than
         # CAPPI_H and there is data available
         H_top = ds_e.H.values
-        reg = (H_top > CAPPI_H) * (np.isnan(ds_e.Z.values) == 0)
+        reg = (H_top >= CAPPI_H) * (np.isnan(ds_e.Z.values) == 0)
 
         # Set CAPPI, QI and ELEV values
         CAPPI[reg] = Z_e[reg]
         QI[reg] = QI_e[reg]
-        ELEV[reg] = e
+        ELEV[reg] = ds.elev.values[e]
 
         # Handle values projected with low quality, it projects from the beam above with available data
         while np.any(QI[reg] <= QI_th) and e < len(ds.elev.values)-1:
@@ -162,7 +164,7 @@ def make_CAPPI(ds, CAPPI_H: int):
             # Set CAPPI, QI and ELEV values in the new region
             CAPPI[BetterQ_reg] = Z_e[BetterQ_reg]
             QI[BetterQ_reg] = QI_e[BetterQ_reg]
-            ELEV[BetterQ_reg] = e
+            ELEV[BetterQ_reg] = ds.elev.values[e]
         
         logger.info(f"CAPPI created successfully.")
     
@@ -190,9 +192,9 @@ def make_LUE(ds, DEM_resampled):
         QI_th = 0.1
 
         # Extract lowest elevation variables (reflectivity, height to ground and quality index)
-        LUE = ds.isel(elev=0).Z.values
+        LUE = ds.isel(elev=0).Z.values.copy()
         H = ds.isel(elev=0).H.values - DEM_resampled
-        QI = ds.isel(elev=0).QI.values
+        QI = ds.isel(elev=0).QI.values.copy()
 
         # Initialize the elevation array which will store what PPI elevation has been used
         ELEV = np.ones_like(LUE) * np.nan

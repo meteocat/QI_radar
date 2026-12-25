@@ -278,7 +278,7 @@ if "CAPPI" in PROD_types:
     for elev in cartesian_dic:
         elev_dic = cartesian_dic[elev]
         Z_e = elev_dic["Z"]
-        QI_e = elev_dic["QI"]
+        QI_e = elev_dic["QI"].copy()
         H_to_CAPPI = np.abs(elev_dic["H"] - CAPPI_H)
         QI_e[Z_e != -32] = QI_e[Z_e != -32] * distance_weighting(H_to_CAPPI)[Z_e != -32]
         CAPPI_QI_elev.append(QI_e)
@@ -305,7 +305,7 @@ if "LUE" in PROD_types:
     for elev in cartesian_dic:
         elev_dic = cartesian_dic[elev]
         Z_e = elev_dic["Z"]
-        QI_e = elev_dic["QI"]
+        QI_e = elev_dic["QI"].copy()
         H_to_ground = elev_dic["H"] - DEM_resampled
         QI_e[Z_e != -32] = QI_e[Z_e != -32] * distance_weighting(H_to_ground)[Z_e != -32]
         LUE_QI_elev.append(QI_e)
