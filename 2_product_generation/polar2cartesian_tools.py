@@ -1,3 +1,5 @@
+from averaging_tools import detection_aware_mean
+
 import wradlib as wrl
 from pyproj import Transformer
 from shapely.geometry import Polygon, box
@@ -113,16 +115,18 @@ def polar2cartesian(ds_input, dl):
             # Compute corrected Z from quality indeces
             Z_values = polar_values[np.array(intersecting_ids)]
             QI_values = QI_polar_values[np.array(intersecting_ids)]
-            sum_QI = np.sum(QI_values)
 
-            # Weighted mean and simple mean for reflectivity depending on QI sum
-            if sum_QI > 0:
-                corr_Z = np.sum(Z_values * QI_values) / sum_QI
+            if np.any(np.isnan(Z_values) | np.isnan(QI_values)):
+                # Gates with missing data: weighted or simple mean of all gates
+                sum_QI = np.sum(QI_values)
+                if sum_QI > 0:
+                    corr_Z = np.sum(Z_values * QI_values) / sum_QI
+                else:
+                    corr_Z = np.nanmean(Z_values)
+                corr_QI = np.nanmean(QI_values)
             else:
-                corr_Z = np.nanmean(Z_values)
-
-            # Quality Index corrected as simple mean
-            corr_QI = np.nanmean(QI_values)
+                # Quality-weighted mean in which non-detections are not averaged with echoes
+                corr_Z, corr_QI = detection_aware_mean(Z_values, QI_values)
 
             # Assign values to 2D grid
             Z_corr_nearField[ygrid==ygrid_near[idx[1]], xgrid==xgrid_near[idx[0]]] = corr_Z
@@ -190,6 +194,12 @@ def polar2cartesian(ds_input, dl):
     
     # Correct QI as weighted mean
     flat_QI_corr = np.sum(weights * QI_values, axis=1)
+
+    # Where there is no missing data, use the quality-weighted mean in which non-detections
+    # are not averaged with echoes. The values above only remain in cells with NaN gates
+    no_nan = ~np.any(np.isnan(Z_values) | np.isnan(QI_values), axis=1)
+    flat_Z_corr[no_nan], flat_QI_corr[no_nan] = detection_aware_mean(
+        Z_values[no_nan], QI_values[no_nan], weights[no_nan])
 
     # Assign values to 2D grid if it is within far-field limits
     Z_corr_farField = np.ones_like(grid_xy[0], dtype=float) * np.nan

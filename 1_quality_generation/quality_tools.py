@@ -199,6 +199,7 @@ def single_PPI(ds, TOP12_clim_path, DEM_values, DEM_coords, instr_var):
         ds.DBZH, coefficients=dict(a=4.57e-5, b=0.731, gate_length=1.0), mode="nan", thrs=59.0
     )
     PIA[PIA > 4.8] = 4.8 # Cap maximum PIA to 4.8 dB
+    PIA[np.isnan(PIA)] = 4.8  # Diverged attenuation: apply the same cap
 
     # =========================== REFLECTIVITY ACCURACY (∆Z) QI ===========================
 

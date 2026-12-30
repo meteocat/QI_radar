@@ -1,7 +1,39 @@
+from averaging_tools import detection_aware_mean
+
 import numpy as np
 import logging
 
 logger = logging.getLogger(__name__)
+
+def combine_beams(Z_top, QI_top, Z_bot, QI_bot):
+    ''' Combine the reflectivity and quality of an upper and a lower beam (CAPPI Zone 2).
+    Non-detections (Z = -32 dBZ) are not averaged with echoes (see detection_aware_mean).
+
+    :param Z_top, QI_top: 1D arrays of reflectivity and quality index of the upper beam
+    :param Z_bot, QI_bot: 1D arrays of reflectivity and quality index of the lower beam
+
+    :return: Z and QI arrays of the combined values
+    '''
+
+    # Compute Z weighting with top and bottom values
+    numerator = np.nansum([Z_top*QI_top, Z_bot*QI_bot], axis=0)
+    denominator = np.nansum([QI_top, QI_bot], axis=0)
+    denominator[denominator==0] = np.nan # Assign NaN values where QI = 0 in both top and bottom
+    Z_comb = numerator / denominator
+
+    # Handle QI = 0 by doing mean
+    num = np.nansum([Z_top, Z_bot], axis=0)
+    Z_comb[np.isnan(denominator)] = num[np.isnan(denominator)] / 2
+
+    # Compute new QI by doing mean
+    QI_comb = np.nansum([QI_top, QI_bot], axis=0) / 2
+
+    # The values above only remain where a beam has missing data (NaN)
+    Z, QI = np.stack([Z_top, Z_bot], axis=-1), np.stack([QI_top, QI_bot], axis=-1)
+    no_nan = ~np.any(np.isnan(Z) | np.isnan(QI), axis=-1)
+    Z_comb[no_nan], QI_comb[no_nan] = detection_aware_mean(Z[no_nan], QI[no_nan])
+
+    return Z_comb, QI_comb
 
 def make_CAPPI(ds, CAPPI_H: int):
     ''' Create a CAPPI (Constant Altitude Plan Position Indicator) from an individual radar dataset.
@@ -74,19 +106,8 @@ def make_CAPPI(ds, CAPPI_H: int):
             Z_top, Z_bot = Z_top[reg], Z_bot[reg]
             QI_top, QI_bot = QI_top[reg], QI_bot[reg]
 
-            # Compute Z weighting with top and bottom values
-            numerator = np.nansum([Z_top*QI_top, Z_bot*QI_bot], axis=0)
-            denominator = np.nansum([QI_top, QI_bot], axis=0)
-            denominator[denominator==0] = np.nan # Assign NaN values where QI = 0 in both top and bottom
-            CAPPI_reg = numerator / denominator
-
-            # Handle QI = 0 by doing mean
-            num = np.nansum([Z_top, Z_bot], axis=0)
-            CAPPI_reg[np.isnan(denominator)] = num[np.isnan(denominator)] / 2
-
-            # Compute new QI by doing mean
-            numerator = np.nansum([QI_top, QI_bot], axis=0)
-            QI_reg =  numerator / 2
+            # Combine top and bottom values, weighted by their quality
+            CAPPI_reg, QI_reg = combine_beams(Z_top, QI_top, Z_bot, QI_bot)
 
             # Assign to new array
             CAPPI[reg] = CAPPI_reg
@@ -113,16 +134,7 @@ def make_CAPPI(ds, CAPPI_H: int):
                 Z_top, Z_bot = ds_top.Z.values[LowQ_reg], ds_bot.Z.values[LowQ_reg]
                 QI_top, QI_bot = QI_top[LowQ_reg], QI_bot[LowQ_reg]
 
-                numerator = np.nansum([Z_top*QI_top, Z_bot*QI_bot], axis=0)
-                denominator = np.nansum([QI_top, QI_bot], axis=0)
-                denominator[denominator==0] = np.nan
-                CAPPI_reg = numerator / denominator
-
-                num = np.nansum([Z_top, Z_bot], axis=0)
-                CAPPI_reg[np.isnan(denominator)] = num[np.isnan(denominator)] / 2
-
-                numerator = np.nansum([QI_top, QI_bot], axis=0)
-                QI_reg =  numerator / 2
+                CAPPI_reg, QI_reg = combine_beams(Z_top, QI_top, Z_bot, QI_bot)
 
                 CAPPI[LowQ_reg] = CAPPI_reg
                 QI[LowQ_reg] = QI_reg
